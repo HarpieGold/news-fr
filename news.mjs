@@ -87,6 +87,7 @@ export async function passage(env, maintenant = Date.now()) {
     .filter((m) => !etat.faits.includes(m.id))
     .sort((a, b) => comparer(idOrigine(a), idOrigine(b)));
 
+  await nommerTransferts(env, aFaire);
   for (const m of aFaire.slice(0, MAX_PAR_PASSAGE)) {
     try {
       await publier(env, m, (etat.essais[m.id] || 0) >= 3);
@@ -111,6 +112,25 @@ export async function passage(env, maintenant = Date.now()) {
     await sauver(env, etat);
   }
   return "ok";
+}
+
+// Un message transfere a la main porte le nom de celui qui transfere : on retrouve le salon
+// d'origine grace aux messages "a suivi le salon" (type 12) du salon source.
+const estTransfert = (m) => m.message_reference?.type === 1;
+async function nommerTransferts(env, messages) {
+  if (!messages.some(estTransfert)) return;
+  const historique = await discord(env, `/channels/${env.SALON_SOURCE}/messages?limit=100`);
+  const noms = {};
+  for (const h of historique) {
+    const salon = h.message_reference?.channel_id;
+    if (!salon) continue;
+    if (h.type === 12) noms[salon] = h.content;
+    else if (h.webhook_id) noms[salon] ??= h.author?.username;
+  }
+  for (const m of messages.filter(estTransfert)) {
+    m.nomSource = noms[m.message_reference.channel_id] || "Message transféré";
+    console.log(`Transfert reconnu : ${trier(m.nomSource)}${noms[m.message_reference.channel_id] ? "" : " (salon d'origine inconnu)"}`);
+  }
 }
 
 const sauver = (env, etat) => env.ecrireEtat(etat);
@@ -165,7 +185,7 @@ export async function publier(env, m, sansTraduction) {
 
   let corps = sansTraduction ? texte : await traduire(texte);
   if (liens.length) corps = (corps + "\n\n" + liens.join("\n")).trim();
-  const source = m.author?.username || "Annonce";
+  const source = m.nomSource || m.author?.username || "Annonce";
   const genre = trier(source);
   const ref = m.message_reference;
   const lien = ref?.guild_id && ref.message_id
