@@ -37,7 +37,7 @@ const GENRES = {
   leaks: { titre: "⚠️ LEAK, non confirmé par CIG", couleur: 0xd8342c },
 };
 // Mise en page : "encadre", "carte" ou "texte".
-const MISE_EN_PAGE = "encadre";
+const MISE_EN_PAGE = "texte";
 const MAX_PAR_PASSAGE = 5;
 const ATTENTE_MS = 90 * 1000; // laisse arriver les messages groupes pour les remettre dans l'ordre
 const ATTENTE_MAX_MS = 10 * 60 * 1000;
@@ -212,9 +212,18 @@ export function composer({ genre, source, corps, images, lien, signature, date }
 
   if (style === "texte") {
     let t = `\`Source:\` **${source.slice(0, 200)}**\n` + (genre === "leaks" ? `**${titre}**\n` : "") + "\n" + corps.trim();
-    if (images.length) t += "\n\n" + images.map((u, i) => `[Image ${i + 1}](${u})`).join(" ");
-    t += `\n-# ${signature}` + (lien ? ` • [Voir l'original](<${lien}>)` : "");
-    return decouper(t, 1900).map((content) => ({ content }));
+    const pied = `\n-# ${signature}` + (lien ? ` • [Voir l'original](<${lien}>)` : "");
+    const envois = decouper(t, 1900);
+    // Discord n'affiche que les 5 premiers liens d'un message : 4 images par envoi.
+    for (let i = 0; i < images.length; i += 4) {
+      const groupe = images.slice(i, i + 4).map((u, j) => `[Image\u00a0${i + j + 1}](${u})`).join(" ");
+      const dernier = envois.length - 1;
+      if (i === 0 && envois[dernier].length + groupe.length < 1700) envois[dernier] += "\n\n" + groupe;
+      else envois.push(groupe);
+    }
+    if (envois.at(-1).length + pied.length <= 2000) envois[envois.length - 1] += pied;
+    else envois.push(pied.trim());
+    return envois.map((content) => ({ content }));
   }
 
   if (lien) corps += `\n\n[Voir l'original](${lien})`;
