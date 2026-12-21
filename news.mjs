@@ -158,7 +158,7 @@ export const trier = (source) => {
   return SOURCES_LEAKS.test(source) || /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
 };
 
-async function publier(env, m, sansTraduction) {
+export async function publier(env, m, sansTraduction) {
   if (m.type !== 0 && m.type !== undefined) return; // messages systeme ("a suivi le salon")
   const { texte, images, liens } = extraire(m);
   if (!texte && !images.length && !liens.length) return;

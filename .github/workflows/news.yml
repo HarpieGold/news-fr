@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       apercu:
-        description: Publier des exemples de mise en page
+        description: Publier un message de test dans chaque salon
         type: boolean
         default: false
 permissions:
