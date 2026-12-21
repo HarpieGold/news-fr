@@ -131,8 +131,11 @@ export function extraire(m) {
 }
 
 // Le tri se fait sur le nom du webhook de suivi ("Serveur #salon"), modifiable dans Discord.
-export const trier = (source) =>
-  /leak|datamin/i.test(source) ? "leaks" : /patch|hotfix|release.?note/i.test(source) ? "patch" : "news";
+// Seul le nom du salon compte, pas celui du serveur.
+export const trier = (source) => {
+  const salon = source.slice(source.lastIndexOf("#") + 1);
+  return /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
+};
 
 async function publier(env, m, sansTraduction) {
   if (m.type !== 0 && m.type !== undefined) return; // messages systeme ("a suivi le salon")
