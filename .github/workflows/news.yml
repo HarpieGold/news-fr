@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+    inputs:
+      apercu:
+        description: Publier des exemples de mise en page
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -15,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Lire, traduire, publier
-        run: node news.mjs
+        run: node ${{ inputs.apercu && 'apercu.mjs' || 'news.mjs' }}
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN || secrets.DISCORD_MERLIN }}
           SALON_SOURCE: ${{ secrets.SALON_SOURCE }}

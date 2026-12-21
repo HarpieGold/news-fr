@@ -12,14 +12,32 @@ const TERMES = [
   "Quantum Drives", "Quantum Drive", "Pledge Store", "Jump Point", "Jump Points",
   "Hull A", "Hull B", "Hull C", "Hull D", "Hull E", "Mole", "MOLE", "Area18", "LIVE", "Tech-Preview",
 ];
+// Vocabulaire impose : [anglais, francais]. Majuscule de debut conservee.
+const LEXIQUE = [
+  ["light fighter", "chasseur léger"], ["medium fighter", "chasseur moyen"], ["heavy fighter", "chasseur lourd"],
+  ["stealth fighter", "chasseur furtif"], ["snub fighter", "chasseur embarqué"], ["fighters", "chasseurs"], ["fighter", "chasseur"],
+  ["behind the scenes", "en coulisses"], ["bounty hunters", "chasseurs de primes"], ["bounty hunter", "chasseur de primes"],
+  ["blueprints", "plans"], ["blueprint", "plan"], ["coolers", "refroidisseurs"], ["cooler", "refroidisseur"],
+  ["power plants", "générateurs"], ["power plant", "générateur"], ["backers", "joueurs"], ["plushie", "peluche"], ["terraforming", "terraformation"],
+  ["quantum travel", "voyage quantique"], ["hull hp", "PV de coque"], ["all backers", "tous les joueurs"], ["datamine", "datamine"],
+].sort((a, b) => b[0].length - a[0].length);
+const FR = new Map(LEXIQUE);
+const SIGLES = /\b(PTU|EPTU|LIVE|RSI|CIG|UEC|SCU|NPC|FPS|DPS|MISC|STAR|SQUADRON|HP|MOLE|PVP|PVE)\b/i;
 // Corrections apres traduction : [mot a chercher, remplacement].
 const CORRECTIONS = [
   [/\bnavires\b/g, "vaisseaux"], [/\bnavire\b/g, "vaisseau"], [/\bNavires\b/g, "Vaisseaux"], [/\bNavire\b/g, "Vaisseau"],
   [/\bde la ponte\b/g, "de l'apparition"], [/\blecteurs? quantiques?\b/gi, "Quantum Drive"], [/\bzone ?18\b/gi, "Area18"],
+  [/(\d+) taille (\d+) ([\p{L}]+)/giu, "$1 $3 de taille $2"], [/^(\**)[ÉE]quipe(?= ?:)/gu, "$1Équipage"], [/ ?:(?=\s|\*|$)/g, " :"], [/ ?!(?=\s|\*|$)/g, " !"],
 ];
 
 const DISCORD = "https://discord.com/api/v10";
-const OR = 0xd4af37;
+const GENRES = {
+  news: { titre: "📰 ACTUALITÉ", couleur: 0xd4af37 },
+  patch: { titre: "🛠️ PATCH", couleur: 0x2f9bff },
+  leaks: { titre: "⚠️ LEAK, non confirmé par CIG", couleur: 0xd8342c },
+};
+// Mise en page : "encadre", "carte" ou "texte".
+const MISE_EN_PAGE = "encadre";
 const MAX_PAR_PASSAGE = 5;
 const ATTENTE_MS = 90 * 1000; // laisse arriver les messages groupes pour les remettre dans l'ordre
 const ATTENTE_MAX_MS = 10 * 60 * 1000;
@@ -144,52 +162,89 @@ async function publier(env, m, sansTraduction) {
 
   let corps = sansTraduction ? texte : await traduire(texte);
   if (liens.length) corps = (corps + "\n\n" + liens.join("\n")).trim();
-
   const source = m.author?.username || "Annonce";
-  const ref = m.message_reference;
-  if (ref?.guild_id && ref.message_id) {
-    corps += `\n\n[Voir l'original](https://discord.com/channels/${ref.guild_id}/${ref.channel_id}/${ref.message_id})`;
-  }
-
   const genre = trier(source);
+  const ref = m.message_reference;
+  const lien = ref?.guild_id && ref.message_id
+    ? `https://discord.com/channels/${ref.guild_id}/${ref.channel_id}/${ref.message_id}` : null;
+  const signature = sansTraduction ? "Traduction indisponible, texte d'origine"
+    : "Traduit automatiquement" + (env.NOM_BOT ? " par " + env.NOM_BOT : "");
   const salon = { leaks: env.SALON_LEAKS, patch: env.SALON_PATCH }[genre] || env.SALON_NEWS;
-  if (genre === "leaks") corps = "⚠️ **LEAK, non confirmé par CIG**\n\n" + corps;
-  const blocs = decouper(corps.trim());
+  const envois = composer({ genre, source, corps, images, lien, signature, date: heure(idOrigine(m)) });
+  await envoyer(env, salon, envois, m.id);
+}
 
-  for (let i = 0; i < blocs.length; i++) {
-    const dernier = i === blocs.length - 1;
-    const embed = { color: OR, description: blocs[i] };
-    if (i === 0) embed.author = { name: source.slice(0, 250) };
-    if (dernier) {
-      embed.footer = {
-        text: (sansTraduction ? "Traduction indisponible, texte d'origine" : "Traduit automatiquement" + (env.NOM_BOT ? " par " + env.NOM_BOT : "")) +
-          " • Relais communautaire, non officiel",
-      };
-      embed.timestamp = new Date(heure(idOrigine(m))).toISOString();
-      if (images[0]) embed.image = { url: images[0] };
-    }
-    const embeds = [embed];
-    if (dernier) for (const url of images.slice(1, 5)) embeds.push({ color: OR, image: { url } });
+export async function envoyer(env, salon, envois, id) {
+  for (let i = 0; i < envois.length; i++) {
     await discord(env, `/channels/${salon}/messages`, {
       method: "POST",
       body: JSON.stringify({
-        embeds,
+        ...envois[i],
         allowed_mentions: { parse: [] },
-        nonce: `${m.id}-${i}`.slice(-25),
+        nonce: `${id}-${i}`.slice(-25),
         enforce_nonce: true,
       }),
     });
   }
 }
 
-export function decouper(texte) {
+// Fabrique les messages Discord selon la mise en page choisie.
+export function composer({ genre, source, corps, images, lien, signature, date }, style = MISE_EN_PAGE) {
+  const { titre, couleur } = GENRES[genre];
+  const s = Math.floor(date / 1000);
+  images = images.slice(0, 10);
+
+  if (style === "carte") {
+    const blocs = decouper(corps.trim(), 3500);
+    return blocs.map((bloc, i) => {
+      const fin = i === blocs.length - 1;
+      const c = [];
+      if (i === 0) c.push({ type: 10, content: `-# **${titre}** • ${source.slice(0, 200)}` }, { type: 14 });
+      c.push({ type: 10, content: bloc });
+      if (fin && images.length) c.push({ type: 12, items: images.map((url) => ({ media: { url } })) });
+      if (fin) {
+        c.push({ type: 14 }, { type: 10, content: `-# ${signature} • <t:${s}:f>` });
+        if (lien) c.push({ type: 1, components: [{ type: 2, style: 5, label: "Voir l'original", url: lien }] });
+      }
+      return { flags: 1 << 15, components: [{ type: 17, accent_color: couleur, components: c }] };
+    });
+  }
+
+  if (style === "texte") {
+    let t = `\`Source:\` **${source.slice(0, 200)}**\n` + (genre === "leaks" ? `**${titre}**\n` : "") + "\n" + corps.trim();
+    if (images.length) t += "\n\n" + images.map((u, i) => `[Image ${i + 1}](${u})`).join(" ");
+    t += `\n-# ${signature}` + (lien ? ` • [Voir l'original](<${lien}>)` : "");
+    return decouper(t, 1900).map((content) => ({ content }));
+  }
+
+  if (lien) corps += `\n\n[Voir l'original](${lien})`;
+  const blocs = decouper(corps.trim(), TAILLE_BLOC);
+  return blocs.map((bloc, i) => {
+    const fin = i === blocs.length - 1;
+    const e = { color: couleur, description: bloc };
+    if (i === 0) e.author = { name: `${titre} • ${source}`.slice(0, 250) };
+    if (!fin) return { embeds: [e] };
+    e.footer = { text: signature };
+    e.timestamp = new Date(date).toISOString();
+    const embeds = [e];
+    // Discord regroupe en grille les encadres qui partagent la meme adresse (4 images au plus).
+    images.forEach((url, j) => {
+      const groupe = `https://discord.com/#${Math.floor(j / 4)}`;
+      if (j === 0) Object.assign(e, { url: groupe, image: { url } });
+      else embeds.push({ color: couleur, url: groupe, image: { url } });
+    });
+    return { embeds };
+  });
+}
+
+export function decouper(texte, taille = TAILLE_BLOC) {
   const blocs = [];
   let reste = texte;
-  while (reste.length > TAILLE_BLOC) {
-    let coupe = reste.lastIndexOf("\n\n", TAILLE_BLOC);
-    if (coupe < TAILLE_BLOC / 2) coupe = reste.lastIndexOf("\n", TAILLE_BLOC);
-    if (coupe < TAILLE_BLOC / 2) coupe = reste.lastIndexOf(" ", TAILLE_BLOC);
-    if (coupe < 1) coupe = TAILLE_BLOC;
+  while (reste.length > taille) {
+    let coupe = reste.lastIndexOf("\n\n", taille);
+    if (coupe < taille / 2) coupe = reste.lastIndexOf("\n", taille);
+    if (coupe < taille / 2) coupe = reste.lastIndexOf(" ", taille);
+    if (coupe < 1) coupe = taille;
     blocs.push(reste.slice(0, coupe).trimEnd());
     reste = reste.slice(coupe).trimStart();
   }
@@ -202,6 +257,7 @@ const echapRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const PROTEGE = new RegExp(
   "(https?://[^\\s)>*]+|<a?:\\w+:\\d+>|<t:\\d+(?::\\w)?>|`[^`\\n]+`|\\b(?:" +
     [...TERMES].sort((a, b) => b.length - a.length).map(echapRegex).join("|") + ")\\b)", "g");
+const MOTS = new RegExp("\\b(?:" + LEXIQUE.map(([a]) => a).join("|") + ")\\b", "gi");
 const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const deXml = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
   .replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
@@ -210,20 +266,31 @@ async function traduireLigne(ligne) {
   if (!/\p{L}{2}/u.test(ligne.replace(PROTEGE, ""))) return ligne;
   // Les termes proteges deviennent des reperes (Zq1, Zq2...) que le moteur laisse intacts.
   const gardes = [];
-  const reperes = ligne.replace(PROTEGE, (t) => `Zq${gardes.push(t)}`);
-  const html = xml(reperes).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  const urls = [];
+  const complete = ligne;
+  ligne = ligne.replace(/\[([^\]\n]+)\]\((<?https?:\/\/[^\s)]+>?)\)/g, (_, t, u) => `\u0001${urls.push(u)}\u0002${t}\u0003`);
+  const balises = (t) => t.replace(/\u0001(\d+)\u0002/g, '<a id="$1">').replace(/\u0003/g, "</a>");
+  // Les suites de mots en capitales perturbent le moteur.
+  ligne = ligne.replace(/\b[A-Z]{2,}(?: [A-Z]{2,})+\b/g, (t) => (SIGLES.test(t) ? t : t[0] + t.slice(1).toLowerCase()));
+  const reperes = ligne.replace(PROTEGE, (t) => `Zq${gardes.push(t)}`).replace(MOTS, (t) => {
+    const fr = FR.get(t.toLowerCase());
+    return `Zq${gardes.push(/^\p{Lu}/u.test(t) ? fr[0].toUpperCase() + fr.slice(1) : fr)}`;
+  });
+  const html = balises(xml(reperes)).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
   let fr = await translate(html, true);
   const intact = gardes.every((_, i) => (fr.match(new RegExp(`Zq${i + 1}(?!\\d)`, "g")) || []).length === 1);
   if (!intact) {
-    fr = await translate(xml(ligne).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>"), true);
+    fr = await translate(balises(xml(ligne)).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>"), true);
     // Un lien abime est pire qu'une phrase en anglais.
-    if (gardes.some((g) => /^(https?:|<|`)/.test(g) && !deXml(fr).includes(g))) return ligne;
+    if (gardes.some((g) => /^(https?:|<|`)/.test(g) && !deXml(fr).includes(g))) return complete;
   }
+  fr = fr.replace(/<a id="(\d+)">(\s*)(.*?)(\s*)<\/a>/g, (_, n, a, t, z) => `${a}[${t}](\u0001${n}\u0002)${z}`);
+  if (urls.some((_, i) => fr.split(`](\u0001${i + 1}\u0002)`).length !== 2)) return complete;
   fr = fr.replace(/<b>(\s*)(.*?)(\s*)<\/b>/g, (_, a, t, z) => (t ? `${a}**${t}**${z}` : a + z)).replace(/<\/?b>/g, "");
   fr = deXml(fr);
   for (const [r, v] of CORRECTIONS) fr = fr.replace(r, v);
   if (intact) fr = fr.replace(/Zq(\d+)/g, (_, n) => gardes[n - 1]);
-  return fr.trim();
+  return fr.replace(/ ([:!])/g, "\u00a0$1").replace(/\u0001(\d+)\u0002/g, (_, n) => urls[n - 1]).trim();
 }
 
 export async function traduire(texte) {
