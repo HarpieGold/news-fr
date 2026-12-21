@@ -1,0 +1,262 @@
+// NEWS FR
+// Lit les annonces anglaises d'un salon Discord, les traduit en francais et les publie.
+// Traduction 100 % locale : moteur Bergamot et modele Firefox Translations (Mozilla, MPL-2.0).
+// Les cles et identifiants sont dans les secrets GitHub, jamais dans ce fichier.
+import { readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { translate, stop } from "./mt/mt.mjs";
+
+// Termes que le traducteur deforme : ils restent en anglais. Ajoute les tiens entre guillemets.
+const TERMES = [
+  "Star Citizen", "Squadron 42", "Arena Commander", "Issue Council", "Persistent Universe",
+  "Quantum Drives", "Quantum Drive", "Pledge Store", "Jump Point", "Jump Points",
+  "Hull A", "Hull B", "Hull C", "Hull D", "Hull E", "Mole", "MOLE", "Area18", "LIVE", "Tech-Preview",
+];
+// Corrections apres traduction : [mot a chercher, remplacement].
+const CORRECTIONS = [
+  [/\bnavires\b/g, "vaisseaux"], [/\bnavire\b/g, "vaisseau"], [/\bNavires\b/g, "Vaisseaux"], [/\bNavire\b/g, "Vaisseau"],
+  [/\bde la ponte\b/g, "de l'apparition"], [/\blecteurs? quantiques?\b/gi, "Quantum Drive"], [/\bzone ?18\b/gi, "Area18"],
+];
+
+const DISCORD = "https://discord.com/api/v10";
+const OR = 0xd4af37;
+const MAX_PAR_PASSAGE = 5;
+const ATTENTE_MS = 90 * 1000; // laisse arriver les messages groupes pour les remettre dans l'ordre
+const ATTENTE_MAX_MS = 10 * 60 * 1000;
+const TAILLE_BLOC = 3800;
+
+class ErreurReglage extends Error {}
+
+async function discord(env, chemin, options = {}) {
+  const r = await fetch(DISCORD + chemin, {
+    ...options,
+    headers: {
+      Authorization: "Bot " + env.DISCORD_TOKEN.trim(),
+      "Content-Type": "application/json",
+      "User-Agent": "DiscordBot (https://github.com, 1.0)",
+    },
+  });
+  if (r.ok) return r.json();
+  const detail = "Discord " + r.status + " : " + (await r.text()).slice(0, 300);
+  // Token, acces, salon ou limite de debit : on reessaiera sans sauter le message.
+  if ([401, 403, 404, 429].includes(r.status) || r.status >= 500) throw Object.assign(new ErreurReglage(detail), { passager: r.status === 429 || r.status >= 500 });
+  throw new Error(detail);
+}
+
+const heure = (id) => Number(BigInt(id) >> 22n) + 1420070400000;
+const idOrigine = (m) => m.message_reference?.message_id || m.id;
+const comparer = (a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0);
+
+export async function passage(env, maintenant = Date.now()) {
+  const etat = env.lireEtat();
+
+  // Premier lancement : on part d'ici, sans republier l'historique.
+  if (!etat) {
+    const [dernier] = await discord(env, `/channels/${env.SALON_SOURCE}/messages?limit=1`);
+    await sauver(env, { dernier: dernier?.id || "0", faits: [], essais: {} });
+    return "initialise";
+  }
+
+  const recus = await discord(env, `/channels/${env.SALON_SOURCE}/messages?limit=50&after=${etat.dernier}`);
+  if (!recus.length) return "rien";
+
+  const ids = recus.map((m) => m.id).sort(comparer);
+  const ageRecent = maintenant - heure(ids[ids.length - 1]);
+  const ageAncien = maintenant - heure(ids[0]);
+  if (ageRecent < ATTENTE_MS && ageAncien < ATTENTE_MAX_MS) return "attente";
+
+  const aFaire = recus
+    .filter((m) => !etat.faits.includes(m.id))
+    .sort((a, b) => comparer(idOrigine(a), idOrigine(b)));
+
+  for (const m of aFaire.slice(0, MAX_PAR_PASSAGE)) {
+    try {
+      await publier(env, m, (etat.essais[m.id] || 0) >= 3);
+    } catch (e) {
+      console.error("Message " + m.id + " : " + e.message);
+      if (e instanceof ErreurReglage) throw e;
+      etat.essais[m.id] = (etat.essais[m.id] || 0) + 1;
+      if (etat.essais[m.id] < 5) {
+        await sauver(env, etat);
+        return "erreur";
+      }
+    }
+    etat.faits.push(m.id);
+    delete etat.essais[m.id];
+    await sauver(env, etat);
+  }
+
+  if (recus.every((m) => etat.faits.includes(m.id))) {
+    etat.dernier = ids[ids.length - 1];
+    etat.faits = [];
+    etat.essais = {};
+    await sauver(env, etat);
+  }
+  return "ok";
+}
+
+const sauver = (env, etat) => env.ecrireEtat(etat);
+
+// Rassemble texte, encadres et images d'un message.
+export function extraire(m) {
+  const morceaux = [];
+  const images = [];
+  const liens = [];
+  const parts = [m, ...(m.message_snapshots || []).map((s) => s.message)];
+  for (const p of parts) {
+    if (p.content) morceaux.push(p.content);
+    for (const e of p.embeds || []) {
+      // Les apercus automatiques de liens ne sont pas du contenu redige.
+      if (e.type && e.type !== "rich") continue;
+      if (e.title) morceaux.push(`**${e.title}**`);
+      if (e.description) morceaux.push(e.description);
+      for (const f of e.fields || []) morceaux.push(`**${f.name}**\n${f.value}`);
+      if (e.url) liens.push(e.url);
+      if (e.image?.url) images.push(e.image.url);
+    }
+    for (const a of p.attachments || []) {
+      if ((a.content_type || "").startsWith("image/")) images.push(a.url);
+      else liens.push(a.url);
+    }
+  }
+  const texte = morceaux
+    .join("\n\n")
+    .replace(/@(everyone|here)\b/g, "")
+    .replace(/<@[&!]?\d+>/g, "")
+    .replace(/<#\d+>/g, "")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { texte, images, liens: [...new Set(liens)].filter((l) => !texte.includes(l)) };
+}
+
+// Le tri se fait sur le nom du webhook de suivi ("Serveur #salon"), modifiable dans Discord.
+export const trier = (source) =>
+  /leak|datamin/i.test(source) ? "leaks" : /patch|hotfix|release.?note/i.test(source) ? "patch" : "news";
+
+async function publier(env, m, sansTraduction) {
+  if (m.type !== 0 && m.type !== undefined) return; // messages systeme ("a suivi le salon")
+  const { texte, images, liens } = extraire(m);
+  if (!texte && !images.length && !liens.length) return;
+
+  let corps = sansTraduction ? texte : await traduire(texte);
+  if (liens.length) corps = (corps + "\n\n" + liens.join("\n")).trim();
+
+  const source = m.author?.username || "Annonce";
+  const ref = m.message_reference;
+  if (ref?.guild_id && ref.message_id) {
+    corps += `\n\n[Voir l'original](https://discord.com/channels/${ref.guild_id}/${ref.channel_id}/${ref.message_id})`;
+  }
+
+  const genre = trier(source);
+  const salon = { leaks: env.SALON_LEAKS, patch: env.SALON_PATCH }[genre] || env.SALON_NEWS;
+  if (genre === "leaks") corps = "⚠️ **LEAK, non confirmé par CIG**\n\n" + corps;
+  const blocs = decouper(corps.trim());
+
+  for (let i = 0; i < blocs.length; i++) {
+    const dernier = i === blocs.length - 1;
+    const embed = { color: OR, description: blocs[i] };
+    if (i === 0) embed.author = { name: source.slice(0, 250) };
+    if (dernier) {
+      embed.footer = {
+        text: (sansTraduction ? "Traduction indisponible, texte d'origine" : "Traduit automatiquement" + (env.NOM_BOT ? " par " + env.NOM_BOT : "")) +
+          " • Relais communautaire, non officiel",
+      };
+      embed.timestamp = new Date(heure(idOrigine(m))).toISOString();
+      if (images[0]) embed.image = { url: images[0] };
+    }
+    const embeds = [embed];
+    if (dernier) for (const url of images.slice(1, 5)) embeds.push({ color: OR, image: { url } });
+    await discord(env, `/channels/${salon}/messages`, {
+      method: "POST",
+      body: JSON.stringify({
+        embeds,
+        allowed_mentions: { parse: [] },
+        nonce: `${m.id}-${i}`.slice(-25),
+        enforce_nonce: true,
+      }),
+    });
+  }
+}
+
+export function decouper(texte) {
+  const blocs = [];
+  let reste = texte;
+  while (reste.length > TAILLE_BLOC) {
+    let coupe = reste.lastIndexOf("\n\n", TAILLE_BLOC);
+    if (coupe < TAILLE_BLOC / 2) coupe = reste.lastIndexOf("\n", TAILLE_BLOC);
+    if (coupe < TAILLE_BLOC / 2) coupe = reste.lastIndexOf(" ", TAILLE_BLOC);
+    if (coupe < 1) coupe = TAILLE_BLOC;
+    blocs.push(reste.slice(0, coupe).trimEnd());
+    reste = reste.slice(coupe).trimStart();
+  }
+  blocs.push(reste || "\u200b");
+  return blocs;
+}
+
+// ---------------------------------------------------------------- traduction
+const echapRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PROTEGE = new RegExp(
+  "(https?://[^\\s)>*]+|<a?:\\w+:\\d+>|<t:\\d+(?::\\w)?>|`[^`\\n]+`|\\b(?:" +
+    [...TERMES].sort((a, b) => b.length - a.length).map(echapRegex).join("|") + ")\\b)", "g");
+const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const deXml = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+  .replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
+
+async function traduireLigne(ligne) {
+  if (!/\p{L}{2}/u.test(ligne.replace(PROTEGE, ""))) return ligne;
+  // Les termes proteges deviennent des reperes (Zq1, Zq2...) que le moteur laisse intacts.
+  const gardes = [];
+  const reperes = ligne.replace(PROTEGE, (t) => `Zq${gardes.push(t)}`);
+  const html = xml(reperes).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  let fr = await translate(html, true);
+  const intact = gardes.every((_, i) => (fr.match(new RegExp(`Zq${i + 1}(?!\\d)`, "g")) || []).length === 1);
+  if (!intact) {
+    fr = await translate(xml(ligne).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>"), true);
+    // Un lien abime est pire qu'une phrase en anglais.
+    if (gardes.some((g) => /^(https?:|<|`)/.test(g) && !deXml(fr).includes(g))) return ligne;
+  }
+  fr = fr.replace(/<b>(\s*)(.*?)(\s*)<\/b>/g, (_, a, t, z) => (t ? `${a}**${t}**${z}` : a + z)).replace(/<\/?b>/g, "");
+  fr = deXml(fr);
+  for (const [r, v] of CORRECTIONS) fr = fr.replace(r, v);
+  if (intact) fr = fr.replace(/Zq(\d+)/g, (_, n) => gardes[n - 1]);
+  return fr.trim();
+}
+
+export async function traduire(texte) {
+  // Ligne par ligne, pour conserver titres, puces et sauts de ligne.
+  const sortie = [];
+  for (const l of texte.split("\n")) {
+    const [, debut, reste] = l.match(/^(\s*(?:>\s+)?(?:#{1,3}\s+|-#\s+|[-*•]\s+|\d+[.)]\s+)?)(.*)$/);
+    sortie.push(debut + (reste ? await traduireLigne(reste) : ""));
+  }
+  return sortie.join("\n");
+}
+
+// ---------------------------------------------------------------- lancement
+async function principal() {
+  const env = {
+    ...process.env,
+    lireEtat: () => { const e = JSON.parse(readFileSync("etat.json", "utf8")); return e.dernier ? e : null; },
+    ecrireEtat: (e) => writeFileSync("etat.json", JSON.stringify(e, null, 1) + "\n"),
+  };
+  for (const k of ["DISCORD_TOKEN", "SALON_SOURCE", "SALON_NEWS"]) {
+    if (!env[k]?.trim()) throw new Error("Secret manquant : " + k);
+    if (k !== "DISCORD_TOKEN" && !/^\d{15,22}$/.test((env[k] = env[k].trim()))) throw new Error(k + " doit etre un identifiant de salon (que des chiffres)");
+  }
+  for (const k of ["SALON_PATCH", "SALON_LEAKS"]) {
+    env[k] = env[k]?.trim();
+    if (env[k] && !/^\d{15,22}$/.test(env[k])) throw new Error(k + " doit etre un identifiant de salon (que des chiffres)");
+    if (env[k] === env.SALON_SOURCE) throw new Error(k + " doit etre different de SALON_SOURCE");
+  }
+  if (env.SALON_SOURCE === env.SALON_NEWS) throw new Error("SALON_SOURCE et SALON_NEWS doivent etre differents");
+  env.NOM_BOT = (await discord(env, "/users/@me")).username; // signature des messages
+  for (const k of ["SALON_NEWS", "SALON_PATCH", "SALON_LEAKS"]) if (env[k]) await discord(env, `/channels/${env[k]}`); // verifie l'acces avant de commencer
+  console.log("Passage : " + (await passage(env)));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { await principal(); }
+  catch (e) { console.error("ERREUR - " + e.message); if (!e.passager) process.exitCode = 1; }
+  finally { stop(); }
+}
