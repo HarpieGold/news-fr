@@ -142,6 +142,7 @@ export function extraire(m) {
     .replace(/@(everyone|here)\b/g, "")
     .replace(/<@[&!]?\d+>/g, "")
     .replace(/<#\d+>/g, "")
+    .replace(/<a?:\w+:\d+>/g, "") // un bot ne peut pas afficher les emojis d'un autre serveur
     .replace(/[ \t]+$/gm, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -149,10 +150,12 @@ export function extraire(m) {
 }
 
 // Le tri se fait sur le nom du webhook de suivi ("Serveur #salon"), modifiable dans Discord.
-// Seul le nom du salon compte, pas celui du serveur.
+// Sources de datamine dont le salon ne contient pas le mot "leak".
+const SOURCES_LEAKS = /^discussing\.whatever\b/i;
+// Sinon, seul le nom du salon compte, pas celui du serveur.
 export const trier = (source) => {
   const salon = source.slice(source.lastIndexOf("#") + 1);
-  return /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
+  return SOURCES_LEAKS.test(source) || /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
 };
 
 async function publier(env, m, sansTraduction) {
