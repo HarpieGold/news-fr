@@ -344,9 +344,11 @@ const VOCABULAIRE = [
   ["hull HP", "PV de coque"], ["blueprint", "plan"], ["blueprints", "plans"], ["bounty", "prime"], ["bounties", "primes"], ["turret", "tourelle"], ["turrets", "tourelles"],
   ["freight elevator", "ascenseur de fret"], ["freight elevators", "ascenseurs de fret"], ["contracted cargo", "cargaison sous contrat"],
   ["plushie", "peluche"], ["backers", "joueurs"], ["quantum travel", "voyage quantique"], ["known issues", "problèmes connus"], ["bug fixes", "corrections de bugs"],
+  ["hotfix", "correctif"], ["hotfixes", "correctifs"], ["hotfixing", "correctifs"],
+  ["canary out to", "être déployé progressivement sur"], ["client-side", "côté client"], ["server-side", "côté serveur"],
   ["behind the scenes", "en coulisses"], ["build", "version"], ["live environment", "environnement LIVE"], ["scan", "scan"], ["paint", "livrée"], ["paints", "livrées"],
 ];
-const NOMS = [...TERMES, "PU", "PTU", "EPTU", "DGS", "shard", "shards", "hotfix", "hotfixes", "Evocati", "Datamine", "Wikelo", "Starchitect", "Red Wind Linehaul",
+const NOMS = [...TERMES, "PU", "PTU", "EPTU", "DGS", "shard", "shards", "Evocati", "Datamine", "Wikelo", "Starchitect", "Red Wind Linehaul",
   "Arms Red", "Roberts Space Industries", "New Babbage", "Lorville", "Orison", "Stanton", "Pyro", "Nyx", "RSI Launcher", "Concierge", "Vanduul", "aUEC", "SCU",
   "Bounty Hunters Guild", "HeadHunters", "Citizens for Prosperity", "Spectrum", "Resource Network", "Origin", "Drake", "Aegis", "Anvil"];
 const present = (terme, texte) => new RegExp("(?<![\\p{L}\\d])" + echapRegex(terme) + "(?![\\p{L}\\d])", "iu").test(texte);
@@ -415,7 +417,12 @@ export function morceaux(texte, taille = 2500) {
   return blocs.map((b) => b.join("\n"));
 }
 
+// 12.21.2026 ou 12/21/2026 (americain) devient 21/12/2026. Les liens ne sont pas touches.
+export const datesFr = (t) => t.replace(/(?<![\w.\/-])(0?[1-9]|1[0-2])([.\/])(0?[1-9]|[12]\d|3[01])\2(20\d\d)(?![\w\/-]|\.\d)/g,
+  (_, m, _s, j, a) => `${j.padStart(2, "0")}/${m.padStart(2, "0")}/${a}`);
+
 export async function traduire(texte) {
+  texte = datesFr(texte);
   if (!/\p{L}{2}/u.test(texte.replace(PROTEGE, "")) || !(await demarrerIA())) return traduireLocal(texte);
   const sortie = [];
   for (const bloc of morceaux(texte)) {
