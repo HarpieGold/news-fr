@@ -95,21 +95,23 @@ export async function passage(env, maintenant = Date.now()) {
   if (env.VERIFIER) return aFaire.length ? "a faire" : "rien";
   await nommerTransferts(env, aFaire);
   const debut = Date.now();
-  for (const m of aFaire.slice(0, MAX_PAR_PASSAGE)) {
+  for (const groupe of regrouper(aFaire).slice(0, MAX_PAR_PASSAGE)) {
     if (Date.now() - debut > DUREE_MAX_MS) break; // la suite au prochain passage
+    const cle = groupe[0].id;
+    if (groupe.length > 1) console.log(`Annonce en ${groupe.length} messages reunie`);
     try {
-      await publier(env, m, (etat.essais[m.id] || 0) >= 3);
+      await publier(env, groupe, (etat.essais[cle] || 0) >= 3);
     } catch (e) {
-      console.error("Message " + m.id + " : " + e.message);
+      console.error("Message " + cle + " : " + e.message);
       if (e instanceof ErreurReglage) throw e;
-      etat.essais[m.id] = (etat.essais[m.id] || 0) + 1;
-      if (etat.essais[m.id] < 5) {
+      etat.essais[cle] = (etat.essais[cle] || 0) + 1;
+      if (etat.essais[cle] < 5) {
         await sauver(env, etat);
         return "erreur";
       }
     }
-    etat.faits.push(m.id);
-    delete etat.essais[m.id];
+    etat.faits.push(...groupe.map((m) => m.id));
+    delete etat.essais[cle];
     await sauver(env, etat);
   }
 
@@ -120,6 +122,28 @@ export async function passage(env, maintenant = Date.now()) {
     await sauver(env, etat);
   }
   return "ok";
+}
+
+// Une longue annonce arrive en plusieurs messages : meme source, a moins de
+// 2 minutes d'ecart apres un message long, de 45 secondes apres un message court.
+// Un message court suivi d'un nouveau grand titre est une autre annonce.
+const nomDe = (m) => m.nomSource || m.author?.username || "Annonce";
+function lies(p, m) {
+  const ecart = heure(idOrigine(m)) - heure(idOrigine(p));
+  if (extraire(p).texte.length >= 1000) return ecart <= 120000;
+  return ecart <= 45000 && !/^#\s/.test(extraire(m).texte);
+}
+export function regrouper(messages) {
+  const groupes = [];
+  for (const m of messages) {
+    const g = groupes.at(-1);
+    const p = g?.at(-1);
+    const suite = p && !p.type && !m.type && nomDe(p) === nomDe(m) &&
+      p.message_reference?.channel_id === m.message_reference?.channel_id &&
+      g.length < 12 && lies(p, m);
+    if (suite) g.push(m); else groupes.push([m]);
+  }
+  return groupes;
 }
 
 // Un message transfere a la main porte le nom de celui qui transfere : on retrouve le salon
@@ -186,14 +210,18 @@ export const trier = (source) => {
   return SOURCES_LEAKS.test(source) || /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
 };
 
-export async function publier(env, m, sansTraduction) {
+export async function publier(env, groupe, sansTraduction) {
+  const m = groupe[0];
   if (m.type !== 0 && m.type !== undefined) return; // messages systeme ("a suivi le salon")
-  const { texte, images, liens } = extraire(m);
+  const parties = groupe.map(extraire);
+  const texte = parties.map((p) => p.texte).filter(Boolean).join("\n");
+  const images = parties.flatMap((p) => p.images);
+  const liens = [...new Set(parties.flatMap((p) => p.liens))].filter((l) => !texte.includes(l));
   if (!texte && !images.length && !liens.length) return;
 
   let corps = sansTraduction ? texte : await traduire(texte);
   if (liens.length) corps = (corps + "\n\n" + liens.join("\n")).trim();
-  const source = m.nomSource || m.author?.username || "Annonce";
+  const source = nomDe(m);
   const genre = trier(source);
   const ref = m.message_reference;
   const lien = ref?.guild_id && ref.message_id
