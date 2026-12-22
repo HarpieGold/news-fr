@@ -387,14 +387,20 @@ export function vocabulairePour(texte) {
 }
 
 const lignesPleines = (t) => t.split("\n").filter((l) => l.trim()).length;
-export function traductionFiable(en, fr) {
-  if (!fr) return false;
-  const liens = en.match(/https?:\/\/[^\s)>*]+/g) || [];
-  if ((fr.match(/https?:\/\//g) || []).length !== liens.length || !liens.every((l) => fr.includes(l))) return false;
-  if (!(en.match(/<t:\d+(?::\w)?>|`[^`\n]+`/g) || []).every((c) => fr.includes(c))) return false;
-  if (Math.abs(lignesPleines(en) - lignesPleines(fr)) > Math.max(1, lignesPleines(en) * 0.1)) return false;
+const liensDe = (t) => new Set((t.match(/https?:\/\/[^\s)>\]*"»]+/g) || []).map((l) => l.replace(/[.,;:!?']+$/, "")));
+// Renvoie la raison d'un refus, ou null si la traduction est fiable.
+export function defaut(en, fr) {
+  if (!fr) return "vide";
+  const avant = liensDe(en);
+  const apres = liensDe(fr);
+  if ([...avant].some((l) => !apres.has(l))) return "lien perdu";
+  if ([...apres].some((l) => !avant.has(l))) return "lien ajoute";
+  if (!(en.match(/<t:\d+(?::\w)?>|`[^`\n]+`/g) || []).every((c) => fr.includes(c))) return "date ou code modifie";
+  const [a, b] = [lignesPleines(en), lignesPleines(fr)];
+  if (Math.abs(a - b) > Math.max(2, a * 0.15)) return `lignes ${a} puis ${b}`;
   const rapport = fr.length / en.length;
-  return en.length < 60 ? rapport < 4 : rapport > 0.6 && rapport < 2.2;
+  if (en.length < 60 ? rapport > 4 : rapport < 0.6 || rapport > 2.2) return `longueur x${rapport.toFixed(1)}`;
+  return null;
 }
 
 const PORT = 8099;
@@ -461,8 +467,9 @@ export async function traduire(texte) {
       if (fr !== null) break;
       try {
         const essai = await demanderIA(coeur, temperature);
-        if (traductionFiable(coeur, essai)) fr = essai;
-        else console.log("IA : traduction ecartee par les controles");
+        const raison = defaut(coeur, essai);
+        if (raison === null) fr = essai;
+        else console.log(`IA : traduction ecartee (${raison})`);
       } catch (e) { console.log("IA : " + e.message); }
     }
     if (fr === null) { console.log("IA : repli sur le petit moteur"); fr = await traduireLocal(coeur); }
