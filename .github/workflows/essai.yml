@@ -14,13 +14,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view modele-1 >/dev/null 2>&1; then echo "copie deja la"; exit 0; fi
-          bash modele.sh /tmp/modele && cd /tmp/modele
+          if [ "$(gh release view modele-1 --json assets --jq '.assets|length')" -ge 6 ]; then echo "copie deja la"; exit 0; fi
+          bash modele.sh /tmp/modele && cd /tmp/modele && test -f m.gguf && test -f l.tgz
           mkdir c && split -b 1900M m.gguf c/modele.gguf. && cp l.tgz c/llama.tar.gz
-          curl -sSfL -o c/LICENCE-Apache-2.0.txt https://www.apache.org/licenses/LICENSE-2.0.txt
-          curl -sSfL -o c/LICENCE-llama.cpp.txt https://raw.githubusercontent.com/ggml-org/llama.cpp/master/LICENSE
-          ls -l c
-          gh release create modele-1 c/* --target main --latest=false --title "Modèle de traduction" --notes "Copie non modifiée de Hy-MT3-7B-Q4_K_M.gguf, © Tencent, licence Apache 2.0, coupée en 3 morceaux (https://huggingface.co/tencent/Hy-MT3-7B-GGUF), et de llama.cpp b13603, licence MIT (https://github.com/ggml-org/llama.cpp)."
+          ls -l c; test "$(ls c | wc -l)" = 4
+          gh release upload modele-1 c/*
           rm -rf /tmp/modele
       - run: bash modele.sh
       - run: node essai.mjs
