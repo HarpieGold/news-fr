@@ -153,14 +153,16 @@ async function nommerTransferts(env, messages) {
   if (!messages.some(estTransfert)) return;
   const historique = await discord(env, `/channels/${env.SALON_SOURCE}/messages?limit=100`);
   const noms = {};
+  const serveurs = {};
   for (const h of historique) {
     const salon = h.message_reference?.channel_id;
     if (!salon) continue;
     if (h.type === 12) noms[salon] = h.content;
     else if (h.webhook_id) noms[salon] ??= h.author?.username;
+    if (noms[salon]?.includes("#")) serveurs[h.message_reference.guild_id] = noms[salon].split("#")[0].trim();
   }
   for (const m of messages.filter(estTransfert)) {
-    m.nomSource = noms[m.message_reference.channel_id] || "Message transféré";
+    m.nomSource = noms[m.message_reference.channel_id] || serveurs[m.message_reference.guild_id] || "Message transféré";
     console.log(`Transfert reconnu : ${trier(m.nomSource)}${noms[m.message_reference.channel_id] ? "" : " (salon d'origine inconnu)"}`);
   }
 }
