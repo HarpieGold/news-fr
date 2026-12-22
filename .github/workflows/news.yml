@@ -20,6 +20,10 @@ jobs:
       SALON_LEAKS: ${{ secrets.SALON_LEAKS }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Derniere version au demarrage, et non celle du moment ou le passage a ete demande :
+          # un passage mis en file relirait sinon une memoire perimee et publierait en double.
+          ref: main
       - name: Regarder s'il y a du nouveau
         id: voir
         run: node news.mjs --verifier
