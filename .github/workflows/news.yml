@@ -11,19 +11,24 @@ concurrency:
 jobs:
   news:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 75
+    env:
+      DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN || secrets.DISCORD_MERLIN }}
+      SALON_SOURCE: ${{ secrets.SALON_SOURCE }}
+      SALON_NEWS: ${{ secrets.SALON_NEWS }}
+      SALON_PATCH: ${{ secrets.SALON_PATCH }}
+      SALON_LEAKS: ${{ secrets.SALON_LEAKS }}
     steps:
       - uses: actions/checkout@v5
-      - name: Lire, traduire, publier
+      - name: Regarder s'il y a du nouveau
+        id: voir
+        run: node news.mjs --verifier
+      - name: Preparer le modele de traduction
+        if: steps.voir.outputs.nouveau == 'true'
+        run: bash modele.sh
+      - name: Traduire et publier
+        if: steps.voir.outputs.nouveau == 'true'
         run: node news.mjs
-        env:
-          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN || secrets.DISCORD_MERLIN }}
-          SALON_SOURCE: ${{ secrets.SALON_SOURCE }}
-          SALON_NEWS: ${{ secrets.SALON_NEWS }}
-          SALON_PATCH: ${{ secrets.SALON_PATCH }}
-          SALON_LEAKS: ${{ secrets.SALON_LEAKS }}
-          CF_COMPTE: ${{ secrets.CF_COMPTE }}
-          CF_CLE: ${{ secrets.CF_CLE }}
       - name: Retenir le dernier message lu
         if: always()
         run: |
@@ -31,4 +36,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qm "Dernier message lu" etat.json
-          git push -q
+          git pull -q --rebase && git push -q
