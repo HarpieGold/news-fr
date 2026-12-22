@@ -153,14 +153,16 @@ async function nommerTransferts(env, messages) {
   if (!messages.some(estTransfert)) return;
   const historique = await discord(env, `/channels/${env.SALON_SOURCE}/messages?limit=100`);
   const noms = {};
+  const serveurs = {};
   for (const h of historique) {
     const salon = h.message_reference?.channel_id;
     if (!salon) continue;
     if (h.type === 12) noms[salon] = h.content;
     else if (h.webhook_id) noms[salon] ??= h.author?.username;
+    if (noms[salon]?.includes("#")) serveurs[h.message_reference.guild_id] = noms[salon].split("#")[0].trim();
   }
   for (const m of messages.filter(estTransfert)) {
-    m.nomSource = noms[m.message_reference.channel_id] || "Message transféré";
+    m.nomSource = noms[m.message_reference.channel_id] || serveurs[m.message_reference.guild_id] || "Message transféré";
     console.log(`Transfert reconnu : ${trier(m.nomSource)}${noms[m.message_reference.channel_id] ? "" : " (salon d'origine inconnu)"}`);
   }
 }
@@ -371,12 +373,12 @@ const VOCABULAIRE = [
   ["crew", "équipage"], ["role", "rôle"], ["coolers", "refroidisseurs"], ["cooler", "refroidisseur"], ["power plant", "générateur"], ["power plants", "générateurs"],
   ["hull HP", "PV de coque"], ["blueprint", "plan"], ["blueprints", "plans"], ["bounty", "prime"], ["bounties", "primes"], ["turret", "tourelle"], ["turrets", "tourelles"],
   ["freight elevator", "ascenseur de fret"], ["freight elevators", "ascenseurs de fret"], ["contracted cargo", "cargaison sous contrat"],
-  ["plushie", "peluche"], ["backers", "joueurs"], ["quantum travel", "voyage quantique"], ["known issues", "problèmes connus"], ["bug fixes", "corrections de bugs"],
+  ["plushie", "peluche"], ["emote", "emote"], ["daily reward", "récompense quotidienne"], ["backers", "joueurs"], ["quantum travel", "voyage quantique"], ["known issues", "problèmes connus"], ["bug fixes", "corrections de bugs"],
   ["hotfix", "correctif"], ["hotfixes", "correctifs"], ["hotfixing", "correctifs"],
   ["canary out to", "être déployé progressivement sur"], ["client-side", "côté client"], ["server-side", "côté serveur"],
   ["behind the scenes", "en coulisses"], ["build", "version"], ["live environment", "environnement LIVE"], ["scan", "scan"], ["paint", "livrée"], ["paints", "livrées"],
 ];
-const NOMS = [...TERMES, "PU", "PTU", "EPTU", "DGS", "shard", "shards", "Evocati", "Datamine", "Wikelo", "Starchitect", "Red Wind Linehaul",
+const NOMS = [...TERMES, "PU", "PTU", "EPTU", "DGS", "shard", "shards", "Evocati", "Datamine", "Wikelo", "Starchitect", "Red Wind Linehaul", "Luminalia", "Dashbot",
   "Arms Red", "Roberts Space Industries", "New Babbage", "Lorville", "Orison", "Stanton", "Pyro", "Nyx", "RSI Launcher", "Concierge", "Vanduul", "aUEC", "SCU",
   "Bounty Hunters Guild", "HeadHunters", "Citizens for Prosperity", "Spectrum", "Resource Network", "Origin", "Drake", "Aegis", "Anvil"];
 const present = (terme, texte) => new RegExp("(?<![\\p{L}\\d])" + echapRegex(terme) + "(?![\\p{L}\\d])", "iu").test(texte);
@@ -460,19 +462,26 @@ export async function traduire(texte) {
   if (!/\p{L}{2}/u.test(texte.replace(PROTEGE, "")) || !(await demarrerIA())) return traduireLocal(texte);
   const sortie = [];
   for (const bloc of morceaux(texte)) {
-    const [, avant, coeur, apres] = bloc.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    const [, avant, clair, apres] = bloc.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    // Le modele modifie parfois les adresses (/en/ devient /fr/) : il ne voit que des reperes.
+    const adresses = [];
+    const coeur = clair.replace(/https?:\/\/[^\s)>\]*"»]+/g, (u) => {
+      const [, lien, fin] = u.match(/^(.*?)([.,;:!?']*)$/);
+      return `https://u${adresses.push(lien)}.io${fin}`;
+    });
+    const demasquer = (t) => t.replace(/https:\/\/u(\d+)\.io/g, (r, n) => adresses[n - 1] ?? r);
     let fr = null;
-    if (!/\p{L}{2}/u.test(coeur)) fr = coeur;
+    if (!/\p{L}{2}/u.test(clair)) fr = clair;
     for (const temperature of [0.1, 0.4]) {
       if (fr !== null) break;
       try {
         const essai = await demanderIA(coeur, temperature);
         const raison = defaut(coeur, essai);
-        if (raison === null) fr = essai;
+        if (raison === null) fr = demasquer(essai);
         else console.log(`IA : traduction ecartee (${raison})`);
       } catch (e) { console.log("IA : " + e.message); }
     }
-    if (fr === null) { console.log("IA : repli sur le petit moteur"); fr = await traduireLocal(coeur); }
+    if (fr === null) { console.log("IA : repli sur le petit moteur"); fr = await traduireLocal(clair); }
     sortie.push(avant + fr + apres);
   }
   return sortie.join("\n");
