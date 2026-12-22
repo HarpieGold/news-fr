@@ -1,13 +1,4 @@
-const j = async (u) => { const r = await fetch(u); return r.ok ? r.json() : { erreur: r.status }; };
-for (const q of ["Hy-MT3 GGUF", "Hy-MT3-7B", "translategemma 4b GGUF", "translategemma 12b GGUF"]) {
-  const l = await j("https://huggingface.co/api/models?limit=12&sort=downloads&direction=-1&search=" + encodeURIComponent(q));
-  console.log("## " + q); for (const m of Array.isArray(l) ? l : []) console.log("  ", m.id, m.downloads, (m.tags || []).filter((t) => /license|base_model/.test(t)).slice(0, 3).join(" "));
-}
-const seen = new Set();
-for (const q of ["Hy-MT3 GGUF", "translategemma 4b GGUF"]) for (const m of (await j("https://huggingface.co/api/models?limit=4&sort=downloads&direction=-1&search=" + encodeURIComponent(q))) || []) {
-  if (seen.has(m.id)) continue; seen.add(m.id);
-  const d = await j(`https://huggingface.co/api/models/${m.id}?blobs=true`);
-  console.log("## fichiers", m.id, "gated=" + d.gated); for (const f of d.siblings || []) if (/gguf$/i.test(f.rfilename)) console.log("  ", f.rfilename, (f.size / 1e9).toFixed(2) + " Go", f.lfs?.sha256);
-}
-const rel = await j("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest");
-console.log("## llama.cpp", rel.tag_name); for (const a of rel.assets || []) if (/ubuntu/.test(a.name)) console.log("  ", a.name, (a.size / 1e6).toFixed(0) + " Mo", a.digest);
+const h = { headers: { Authorization: "Bearer " + process.env.GH } };
+for (const p of ["releases/latest", "releases?per_page=4"]) { const r = await (await fetch("https://api.github.com/repos/ggml-org/llama.cpp/" + p, h)).json();
+for (const x of [r].flat()) { console.log("##", x.tag_name, x.published_at, (x.assets || []).length); for (const a of (x.assets || []).filter((a) => /cpu|x64|linux/i.test(a.name)).slice(0, 14)) console.log("  ", a.name, (a.size / 1e6).toFixed(0), a.digest); } }
+const c = await fetch("https://huggingface.co/tencent/Hy-MT3-7B-GGUF/raw/main/README.md"); console.log("## README\n" + (await c.text()).slice(0, 9000));
