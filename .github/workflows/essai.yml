@@ -18,7 +18,7 @@ jobs:
           bash modele.sh /tmp/modele && cd /tmp/modele && test -f m.gguf && test -f l.tgz
           mkdir c && split -b 1900M m.gguf c/modele.gguf. && cp l.tgz c/llama.tar.gz
           ls -l c; test "$(ls c | wc -l)" = 4
-          gh release upload modele-1 c/*
+          gh release upload modele-1 c/* -R "$GITHUB_REPOSITORY"
           rm -rf /tmp/modele
       - run: bash modele.sh
       - run: node essai.mjs
