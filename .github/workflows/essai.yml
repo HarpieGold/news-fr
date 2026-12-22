@@ -1,0 +1,16 @@
+name: Essai
+on:
+  push:
+    branches: [essai-ia]
+permissions:
+  contents: read
+  models: read
+jobs:
+  essai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - run: node essai.mjs
+        env:
+          JETON_IA: ${{ github.token }}
