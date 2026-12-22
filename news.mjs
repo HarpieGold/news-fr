@@ -484,8 +484,12 @@ export function morceaux(texte, taille = 2500) {
 export const datesFr = (t) => t.replace(/(?<![\w.\/-])(0?[1-9]|1[0-2])([.\/])(0?[1-9]|[12]\d|3[01])\2(20\d\d)(?![\w\/-]|\.\d)/g,
   (_, m, _s, j, a) => `${j.padStart(2, "0")}/${m.padStart(2, "0")}/${a}`);
 
+// $1,250.50 devient 1 250,50 $ : le modele perdait parfois le symbole.
+export const prixFr = (t) => t.replace(/(?<![\w\/=])([$€£])\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d\w])/g,
+  (_, s, n, c) => `${n.replace(/,/g, " ")}${c ? "," + c : ""} ${s}`);
+
 export async function traduire(texte) {
-  texte = datesFr(texte);
+  texte = prixFr(datesFr(texte));
   if (!/\p{L}{2}/u.test(texte.replace(PROTEGE, "")) || !(await demarrerIA())) return traduireLocal(texte);
   const sortie = [];
   for (const bloc of morceaux(texte)) {
