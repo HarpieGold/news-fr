@@ -7,8 +7,8 @@ The DGS hotfix is currently beginning to canary out to select shards for testing
 - PU - Mission Feature / Freight Elevator - Freight elevators do not accept contracted cargo if there are multiple active contracts for the same destination
 
 Read the [full notes](https://robertsspaceindustries.com/patch-notes?a=1&b=2)`;
-const c = await fetch("https://models.github.ai/catalog/models", { headers: { Authorization: "Bearer " + process.env.JETON_IA } });
-console.log("CATALOGUE", c.status, c.ok ? (await c.json()).map((m) => m.id + ":" + m.rate_limit_tier).join(" ") : (await c.text()).slice(0, 200));
+for (const u of ["https://models.github.ai/catalog/models","https://models.github.ai/inference/models"]) { const c = await fetch(u, { headers: { Authorization: "Bearer " + process.env.JETON_IA } }); console.log("CATALOGUE", u, c.status, (await c.text()).slice(0, 300)); }
+for (const u of ["https://models.github.ai/inference/chat/completions","https://models.inference.ai.azure.com/chat/completions"]) { const r = await fetch(u, { method: "POST", headers: { Authorization: "Bearer " + process.env.JETON_IA, "Content-Type": "application/json" }, body: JSON.stringify({ model: "openai/gpt-4.1", messages: [{ role: "user", content: "Say hi" }] }) }); console.log("BRUT", u, r.status, (await r.text()).slice(0, 300)); }
 console.log("=== IA\n" + (await traduire(t)));
 console.log("=== LOCAL\n" + (await traduireLocal(t)));
 stop();
