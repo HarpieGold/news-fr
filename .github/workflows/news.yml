@@ -22,6 +22,8 @@ jobs:
           SALON_NEWS: ${{ secrets.SALON_NEWS }}
           SALON_PATCH: ${{ secrets.SALON_PATCH }}
           SALON_LEAKS: ${{ secrets.SALON_LEAKS }}
+          CF_COMPTE: ${{ secrets.CF_COMPTE }}
+          CF_CLE: ${{ secrets.CF_CLE }}
       - name: Retenir le dernier message lu
         if: always()
         run: |
