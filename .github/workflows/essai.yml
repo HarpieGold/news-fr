@@ -4,7 +4,6 @@ on:
     branches: [essai-ia]
 permissions:
   contents: read
-  models: read
 jobs:
   essai:
     runs-on: ubuntu-latest
@@ -13,4 +12,5 @@ jobs:
       - uses: actions/checkout@v5
       - run: node essai.mjs
         env:
-          JETON_IA: ${{ github.token }}
+          CF_COMPTE: ${{ secrets.CF_COMPTE }}
+          CF_CLE: ${{ secrets.CF_CLE }}

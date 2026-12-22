@@ -325,9 +325,9 @@ async function traduireLigne(ligne) {
   return fr.replace(/ ([:!])/g, "\u00a0$1").replace(/\u0001(\d+)\u0002/g, (_, n) => urls[n - 1]).trim();
 }
 
-// ---------------------------------------------------------------- traduction par IA (GitHub Models)
-// Gratuit, avec le jeton fourni par GitHub Actions. En cas d'echec ou de doute : moteur local.
-const MODELES = ["openai/gpt-4.1", "openai/gpt-4o", "openai/gpt-4.1-mini", "openai/gpt-4o-mini"];
+// ---------------------------------------------------------------- traduction par IA (Cloudflare Workers AI)
+// Offre gratuite. Sans cle, en cas d'echec ou de doute : moteur local.
+export const MODELES = ["@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/google/gemma-4-26b-a4b-it", "@cf/openai/gpt-oss-120b"];
 const CONSIGNE = `Tu es traducteur professionnel anglais-français, spécialiste du jeu Star Citizen.
 Traduis l'annonce fournie dans un français naturel, fluide et précis, comme un rédacteur francophone du jeu. Évite le mot à mot.
 Règles :
@@ -351,30 +351,30 @@ export function traductionFiable(en, fr) {
   return en.length < 40 ? rapport < 4 : rapport > 0.6 && rapport < 2.2;
 }
 
-async function demanderIA(modele, texte, jeton) {
-  const r = await fetch("https://models.github.ai/inference/chat/completions", {
+export async function demanderIA(modele, texte, { compte, cle }) {
+  const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${compte}/ai/v1/chat/completions`, {
     method: "POST",
-    headers: { Authorization: "Bearer " + jeton, "Content-Type": "application/json", Accept: "application/vnd.github+json" },
+    headers: { Authorization: "Bearer " + cle, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: modele, temperature: 0.2, max_tokens: 4000,
+      model: modele, temperature: 0.2, max_tokens: 6000,
       messages: [{ role: "system", content: CONSIGNE }, { role: "user", content: texte }],
     }),
     signal: AbortSignal.timeout(90000),
   });
-  if (!r.ok) throw new Error(r.status + " " + (await r.text()).slice(0, 150).replace(/\s+/g, " "));
+  if (!r.ok) throw new Error(r.status + " " + (await r.text()).slice(0, 150).replace(/\s+/g, " ").replaceAll(compte, "***"));
   const c = (await r.json()).choices?.[0];
   if (c?.finish_reason !== "stop") throw new Error("reponse incomplete");
-  return c.message.content.trim();
+  return (c.message.content || "").replace(/^\s*<think>[\s\S]*?<\/think>/, "").trim();
 }
 
-export async function traduire(texte, jeton = process.env.JETON_IA) {
-  if (!jeton || !/\p{L}{2}/u.test(texte)) return traduireLocal(texte);
+export async function traduire(texte, ia = { compte: process.env.CF_COMPTE?.trim(), cle: process.env.CF_CLE?.trim() }) {
+  if (!ia.compte || !ia.cle || !/\p{L}{2}/u.test(texte)) return traduireLocal(texte);
   const sortie = [];
   for (const bloc of decouper(texte, 5000)) {
     let fr = null;
     for (const modele of MODELES) {
       try {
-        const essai = await demanderIA(modele, bloc, jeton);
+        const essai = await demanderIA(modele, bloc, ia);
         if (!traductionFiable(bloc, essai)) throw new Error("traduction douteuse");
         fr = essai;
         console.log("Traduction : " + modele);
