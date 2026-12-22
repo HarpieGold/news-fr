@@ -502,7 +502,13 @@ async function principal() {
   for (const k of ["SALON_NEWS", "SALON_PATCH", "SALON_LEAKS"]) if (env[k]) await discord(env, `/channels/${env[k]}`); // verifie l'acces avant de commencer
   // Premier temps : y a-t-il du nouveau ? Le modele n'est charge que dans ce cas.
   env.VERIFIER = process.argv.includes("--verifier");
-  const resultat = await passage(env);
+  let resultat = await passage(env);
+  // Une annonce vient d'arriver : on patiente jusqu'a ce qu'elle soit complete, sans abandonner.
+  for (let i = 0; resultat === "attente" && i < 40; i++) {
+    if (i === 0) console.log("Annonce recente : attente de la suite eventuelle");
+    await new Promise((r) => setTimeout(r, 15000));
+    resultat = await passage(env);
+  }
   console.log("Passage : " + resultat);
   if (env.VERIFIER && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `nouveau=${resultat === "a faire"}\n`);
 }
