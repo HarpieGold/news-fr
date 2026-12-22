@@ -88,11 +88,29 @@ export async function passage(env, maintenant = Date.now()) {
   const ageAncien = maintenant - heure(ids[0]);
   if (ageRecent < ATTENTE_MS && ageAncien < ATTENTE_MAX_MS) return "attente";
 
-  const aFaire = recus
+  let aFaire = recus
     .filter((m) => !etat.faits.includes(m.id))
     .sort((a, b) => comparer(idOrigine(a), idOrigine(b)));
 
-  if (env.VERIFIER) return aFaire.length ? "a faire" : "rien";
+  // Une annonce deja publiee (transferee a la main puis recue par abonnement) n'est pas republiee.
+  etat.publies ??= [];
+  const vus = new Set(etat.publies);
+  const doubles = aFaire.filter((m) => { const o = m.message_reference?.message_id; if (!o) return false; if (vus.has(o)) return true; vus.add(o); return false; });
+  if (doubles.length) {
+    console.log(`Deja publie, ignore : ${doubles.length}`);
+    etat.faits.push(...doubles.map((m) => m.id));
+    aFaire = aFaire.filter((m) => !doubles.includes(m));
+  }
+
+  const cloturer = async () => {
+    if (!recus.every((m) => etat.faits.includes(m.id))) return;
+    etat.dernier = ids[ids.length - 1];
+    etat.faits = [];
+    etat.essais = {};
+    await sauver(env, etat);
+  };
+  if (!aFaire.length) { await cloturer(); return "rien"; }
+  if (env.VERIFIER) return "a faire";
   await nommerTransferts(env, aFaire);
   const debut = Date.now();
   for (const groupe of regrouper(aFaire).slice(0, MAX_PAR_PASSAGE)) {
@@ -111,16 +129,12 @@ export async function passage(env, maintenant = Date.now()) {
       }
     }
     etat.faits.push(...groupe.map((m) => m.id));
+    etat.publies = [...etat.publies, ...groupe.map((m) => m.message_reference?.message_id).filter(Boolean)].slice(-300);
     delete etat.essais[cle];
     await sauver(env, etat);
   }
 
-  if (recus.every((m) => etat.faits.includes(m.id))) {
-    etat.dernier = ids[ids.length - 1];
-    etat.faits = [];
-    etat.essais = {};
-    await sauver(env, etat);
-  }
+  await cloturer();
   return "ok";
 }
 
@@ -148,11 +162,15 @@ export function regrouper(messages) {
 
 // Un message transfere a la main porte le nom de celui qui transfere : on retrouve le salon
 // d'origine grace aux messages "a suivi le salon" (type 12) du salon source.
+// Salons et serveurs connus, pour nommer un transfert meme sans abonnement.
+const SALONS_CONNUS = { "564248916061847575": "PIPELINE #patch-news", "689519558326747152": "PIPELINE #sc-news" };
+// Sur PIPELINE, seul le salon des leaks n'a pas encore de numero connu.
+const SERVEURS_CONNUS = { "422137133923434506": "PIPELINE #star-citizen-leaks", "1254285705648279552": "discussing.whatever" };
 const estTransfert = (m) => m.message_reference?.type === 1;
 async function nommerTransferts(env, messages) {
   if (!messages.some(estTransfert)) return;
   const historique = await discord(env, `/channels/${env.SALON_SOURCE}/messages?limit=100`);
-  const noms = {};
+  const noms = { ...SALONS_CONNUS };
   const serveurs = {};
   for (const h of historique) {
     const salon = h.message_reference?.channel_id;
@@ -162,8 +180,8 @@ async function nommerTransferts(env, messages) {
     if (noms[salon]?.includes("#")) serveurs[h.message_reference.guild_id] = noms[salon].split("#")[0].trim();
   }
   for (const m of messages.filter(estTransfert)) {
-    m.nomSource = noms[m.message_reference.channel_id] || serveurs[m.message_reference.guild_id] || "Message transféré";
-    console.log(`Transfert reconnu : ${trier(m.nomSource)}${noms[m.message_reference.channel_id] ? "" : " (salon d'origine inconnu)"}`);
+    m.nomSource = noms[m.message_reference.channel_id] || SERVEURS_CONNUS[m.message_reference.guild_id] || serveurs[m.message_reference.guild_id] || "Message transféré";
+    console.log(`Transfert reconnu : ${trier(m.nomSource, extraire(m).texte)}${m.nomSource === "Message transféré" ? " (origine inconnue)" : ""}`);
   }
 }
 
@@ -207,9 +225,14 @@ export function extraire(m) {
 // Sources de datamine dont le salon ne contient pas le mot "leak".
 const SOURCES_LEAKS = /^discussing\.whatever\b/i;
 // Sinon, seul le nom du salon compte, pas celui du serveur.
-export const trier = (source) => {
+// discussing.whatever melange leaks et annonces officielles : le titre fait la difference.
+const TITRE_OFFICIEL = /\b(sale|sales|warbond|pledge store|travell?er'?s guide|comm-?link|now live|is live|jump point|roadmap|free fly)\b/i;
+const TITRE_LEAK = /\b(leak\w*|datamin\w*|unreleased|upcoming)\b/i;
+export const trier = (source, texte = "") => {
   const salon = source.slice(source.lastIndexOf("#") + 1);
-  return SOURCES_LEAKS.test(source) || /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
+  const titre = texte.split("\n").find((l) => l.trim()) || "";
+  if (SOURCES_LEAKS.test(source)) return TITRE_OFFICIEL.test(titre) && !TITRE_LEAK.test(titre) ? "news" : "leaks";
+  return /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
 };
 
 export async function publier(env, groupe, sansTraduction) {
@@ -224,7 +247,7 @@ export async function publier(env, groupe, sansTraduction) {
   let corps = sansTraduction ? texte : await traduire(texte);
   if (liens.length) corps = (corps + "\n\n" + liens.join("\n")).trim();
   const source = nomDe(m);
-  const genre = trier(source);
+  const genre = trier(source, texte);
   const ref = m.message_reference;
   const lien = ref?.guild_id && ref.message_id
     ? `https://discord.com/channels/${ref.guild_id}/${ref.channel_id}/${ref.message_id}` : null;
@@ -373,12 +396,14 @@ const VOCABULAIRE = [
   ["crew", "équipage"], ["role", "rôle"], ["coolers", "refroidisseurs"], ["cooler", "refroidisseur"], ["power plant", "générateur"], ["power plants", "générateurs"],
   ["hull HP", "PV de coque"], ["blueprint", "plan"], ["blueprints", "plans"], ["bounty", "prime"], ["bounties", "primes"], ["turret", "tourelle"], ["turrets", "tourelles"],
   ["freight elevator", "ascenseur de fret"], ["freight elevators", "ascenseurs de fret"], ["contracted cargo", "cargaison sous contrat"],
+  ["patch sale", "vente du patch"], ["sale", "vente"], ["new flyables", "nouveaux véhicules pilotables"], ["flyable", "pilotable"], ["flyables", "véhicules pilotables"],
+  ["store credit", "crédit boutique"], ["Warbond CCUs", "CCU Warbond"], ["Traveler's Guide", "Guide du voyageur"],
   ["plushie", "peluche"], ["emote", "emote"], ["daily reward", "récompense quotidienne"], ["backers", "joueurs"], ["quantum travel", "voyage quantique"], ["known issues", "problèmes connus"], ["bug fixes", "corrections de bugs"],
   ["hotfix", "correctif"], ["hotfixes", "correctifs"], ["hotfixing", "correctifs"],
   ["canary out to", "être déployé progressivement sur"], ["client-side", "côté client"], ["server-side", "côté serveur"],
   ["behind the scenes", "en coulisses"], ["build", "version"], ["live environment", "environnement LIVE"], ["scan", "scan"], ["paint", "livrée"], ["paints", "livrées"],
 ];
-const NOMS = [...TERMES, "PU", "PTU", "EPTU", "DGS", "shard", "shards", "Evocati", "Datamine", "Wikelo", "Starchitect", "Red Wind Linehaul", "Luminalia", "Dashbot",
+const NOMS = [...TERMES, "PU", "PTU", "EPTU", "DGS", "shard", "shards", "Evocati", "Datamine", "Wikelo", "Starchitect", "Red Wind Linehaul", "Luminalia", "Dashbot", "WB", "Warbond", "CCU", "New Horizons",
   "Arms Red", "Roberts Space Industries", "New Babbage", "Lorville", "Orison", "Stanton", "Pyro", "Nyx", "RSI Launcher", "Concierge", "Vanduul", "aUEC", "SCU",
   "Bounty Hunters Guild", "HeadHunters", "Citizens for Prosperity", "Spectrum", "Resource Network", "Origin", "Drake", "Aegis", "Anvil"];
 const present = (terme, texte) => new RegExp("(?<![\\p{L}\\d])" + echapRegex(terme) + "(?![\\p{L}\\d])", "iu").test(texte);
@@ -398,6 +423,8 @@ export function defaut(en, fr) {
   if ([...avant].some((l) => !apres.has(l))) return "lien perdu";
   if ([...apres].some((l) => !avant.has(l))) return "lien ajoute";
   if (!(en.match(/<t:\d+(?::\w)?>|`[^`\n]+`/g) || []).every((c) => fr.includes(c))) return "date ou code modifie";
+  const prix = (t) => (t.match(/[$€£]/g) || []).length;
+  if (prix(en) !== prix(fr)) return "prix modifie";
   const [a, b] = [lignesPleines(en), lignesPleines(fr)];
   if (Math.abs(a - b) > Math.max(2, a * 0.15)) return `lignes ${a} puis ${b}`;
   const rapport = fr.length / en.length;
@@ -457,8 +484,12 @@ export function morceaux(texte, taille = 2500) {
 export const datesFr = (t) => t.replace(/(?<![\w.\/-])(0?[1-9]|1[0-2])([.\/])(0?[1-9]|[12]\d|3[01])\2(20\d\d)(?![\w\/-]|\.\d)/g,
   (_, m, _s, j, a) => `${j.padStart(2, "0")}/${m.padStart(2, "0")}/${a}`);
 
+// $1,250.50 devient 1 250,50 $ : le modele perdait parfois le symbole.
+export const prixFr = (t) => t.replace(/(?<![\w\/=])([$€£])\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?![\d\w])/g,
+  (_, s, n, c) => `${n.replace(/,/g, " ")}${c ? "," + c : ""} ${s}`);
+
 export async function traduire(texte) {
-  texte = datesFr(texte);
+  texte = prixFr(datesFr(texte));
   if (!/\p{L}{2}/u.test(texte.replace(PROTEGE, "")) || !(await demarrerIA())) return traduireLocal(texte);
   const sortie = [];
   for (const bloc of morceaux(texte)) {
@@ -472,7 +503,7 @@ export async function traduire(texte) {
     const demasquer = (t) => t.replace(/https:\/\/u(\d+)\.io/g, (r, n) => adresses[n - 1] ?? r);
     let fr = null;
     if (!/\p{L}{2}/u.test(clair)) fr = clair;
-    for (const temperature of [0.1, 0.4]) {
+    for (const temperature of [0.1, 0.4, 0.7]) {
       if (fr !== null) break;
       try {
         const essai = await demanderIA(coeur, temperature);
