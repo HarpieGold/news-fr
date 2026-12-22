@@ -7,11 +7,24 @@ permissions:
 jobs:
   essai:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        taille: [petit, gros]
     steps:
       - uses: actions/checkout@v5
       - run: bash modele.sh
-      - run: node essai.mjs
-        env:
-          S: ${{ secrets.SALON_SOURCE }}
-          T: ${{ secrets.DISCORD_TOKEN || secrets.DISCORD_MERLIN }}
+      - if: matrix.taille == 'petit'
+        run: |
+          curl -sSf "https://huggingface.co/api/models/tencent/Hy-MT3-1.8B-GGUF?blobs=true" > /tmp/i.json
+          jq -r '.siblings[]|select(.rfilename|test("gguf$"))|"\(.rfilename) \(.size) \(.lfs.sha256)"' /tmp/i.json
+          for Q in Q8_0 Q4_K_M; do
+            L=$(jq -r --arg q "$Q" '.siblings[]|select(.rfilename|test($q+".gguf$"))|"\(.rfilename) \(.lfs.sha256)"' /tmp/i.json | head -1)
+            [ -z "$L" ] && continue
+            curl -sSfL -o /tmp/$Q.gguf "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/${L% *}"
+            echo "${L#* }  /tmp/$Q.gguf" | sha256sum -c
+            echo "######## 1.8B $Q"; MODELE=/tmp/$Q.gguf node essai.mjs
+          done
+      - if: matrix.taille == 'gros'
+        run: echo "######## 7B"; node essai.mjs
