@@ -10,7 +10,4 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
-      - run: node essai.mjs
-        env:
-          CF_COMPTE: ${{ secrets.CF_COMPTE }}
-          CF_CLE: ${{ secrets.CF_CLE }}
+      - run: node repere.mjs
