@@ -95,21 +95,23 @@ export async function passage(env, maintenant = Date.now()) {
   if (env.VERIFIER) return aFaire.length ? "a faire" : "rien";
   await nommerTransferts(env, aFaire);
   const debut = Date.now();
-  for (const m of aFaire.slice(0, MAX_PAR_PASSAGE)) {
+  for (const groupe of regrouper(aFaire).slice(0, MAX_PAR_PASSAGE)) {
     if (Date.now() - debut > DUREE_MAX_MS) break; // la suite au prochain passage
+    const cle = groupe[0].id;
+    if (groupe.length > 1) console.log(`Annonce en ${groupe.length} messages reunie`);
     try {
-      await publier(env, m, (etat.essais[m.id] || 0) >= 3);
+      await publier(env, groupe, (etat.essais[cle] || 0) >= 3);
     } catch (e) {
-      console.error("Message " + m.id + " : " + e.message);
+      console.error("Message " + cle + " : " + e.message);
       if (e instanceof ErreurReglage) throw e;
-      etat.essais[m.id] = (etat.essais[m.id] || 0) + 1;
-      if (etat.essais[m.id] < 5) {
+      etat.essais[cle] = (etat.essais[cle] || 0) + 1;
+      if (etat.essais[cle] < 5) {
         await sauver(env, etat);
         return "erreur";
       }
     }
-    etat.faits.push(m.id);
-    delete etat.essais[m.id];
+    etat.faits.push(...groupe.map((m) => m.id));
+    delete etat.essais[cle];
     await sauver(env, etat);
   }
 
@@ -120,6 +122,28 @@ export async function passage(env, maintenant = Date.now()) {
     await sauver(env, etat);
   }
   return "ok";
+}
+
+// Une longue annonce arrive en plusieurs messages : meme source, a moins de
+// 2 minutes d'ecart apres un message long, de 45 secondes apres un message court.
+// Un message court suivi d'un nouveau grand titre est une autre annonce.
+const nomDe = (m) => m.nomSource || m.author?.username || "Annonce";
+function lies(p, m) {
+  const ecart = heure(idOrigine(m)) - heure(idOrigine(p));
+  if (extraire(p).texte.length >= 1000) return ecart <= 120000;
+  return ecart <= 45000 && !/^#\s/.test(extraire(m).texte);
+}
+export function regrouper(messages) {
+  const groupes = [];
+  for (const m of messages) {
+    const g = groupes.at(-1);
+    const p = g?.at(-1);
+    const suite = p && !p.type && !m.type && nomDe(p) === nomDe(m) &&
+      p.message_reference?.channel_id === m.message_reference?.channel_id &&
+      g.length < 12 && lies(p, m);
+    if (suite) g.push(m); else groupes.push([m]);
+  }
+  return groupes;
 }
 
 // Un message transfere a la main porte le nom de celui qui transfere : on retrouve le salon
@@ -186,14 +210,18 @@ export const trier = (source) => {
   return SOURCES_LEAKS.test(source) || /leak|datamin/i.test(salon) ? "leaks" : /patch|hotfix|release.?note/i.test(salon) ? "patch" : "news";
 };
 
-export async function publier(env, m, sansTraduction) {
+export async function publier(env, groupe, sansTraduction) {
+  const m = groupe[0];
   if (m.type !== 0 && m.type !== undefined) return; // messages systeme ("a suivi le salon")
-  const { texte, images, liens } = extraire(m);
+  const parties = groupe.map(extraire);
+  const texte = parties.map((p) => p.texte).filter(Boolean).join("\n");
+  const images = parties.flatMap((p) => p.images);
+  const liens = [...new Set(parties.flatMap((p) => p.liens))].filter((l) => !texte.includes(l));
   if (!texte && !images.length && !liens.length) return;
 
   let corps = sansTraduction ? texte : await traduire(texte);
   if (liens.length) corps = (corps + "\n\n" + liens.join("\n")).trim();
-  const source = m.nomSource || m.author?.username || "Annonce";
+  const source = nomDe(m);
   const genre = trier(source);
   const ref = m.message_reference;
   const lien = ref?.guild_id && ref.message_id
@@ -359,14 +387,20 @@ export function vocabulairePour(texte) {
 }
 
 const lignesPleines = (t) => t.split("\n").filter((l) => l.trim()).length;
-export function traductionFiable(en, fr) {
-  if (!fr) return false;
-  const liens = en.match(/https?:\/\/[^\s)>*]+/g) || [];
-  if ((fr.match(/https?:\/\//g) || []).length !== liens.length || !liens.every((l) => fr.includes(l))) return false;
-  if (!(en.match(/<t:\d+(?::\w)?>|`[^`\n]+`/g) || []).every((c) => fr.includes(c))) return false;
-  if (Math.abs(lignesPleines(en) - lignesPleines(fr)) > Math.max(1, lignesPleines(en) * 0.1)) return false;
+const liensDe = (t) => new Set((t.match(/https?:\/\/[^\s)>\]*"»]+/g) || []).map((l) => l.replace(/[.,;:!?']+$/, "")));
+// Renvoie la raison d'un refus, ou null si la traduction est fiable.
+export function defaut(en, fr) {
+  if (!fr) return "vide";
+  const avant = liensDe(en);
+  const apres = liensDe(fr);
+  if ([...avant].some((l) => !apres.has(l))) return "lien perdu";
+  if ([...apres].some((l) => !avant.has(l))) return "lien ajoute";
+  if (!(en.match(/<t:\d+(?::\w)?>|`[^`\n]+`/g) || []).every((c) => fr.includes(c))) return "date ou code modifie";
+  const [a, b] = [lignesPleines(en), lignesPleines(fr)];
+  if (Math.abs(a - b) > Math.max(2, a * 0.15)) return `lignes ${a} puis ${b}`;
   const rapport = fr.length / en.length;
-  return en.length < 60 ? rapport < 4 : rapport > 0.6 && rapport < 2.2;
+  if (en.length < 60 ? rapport > 4 : rapport < 0.6 || rapport > 2.2) return `longueur x${rapport.toFixed(1)}`;
+  return null;
 }
 
 const PORT = 8099;
@@ -433,8 +467,9 @@ export async function traduire(texte) {
       if (fr !== null) break;
       try {
         const essai = await demanderIA(coeur, temperature);
-        if (traductionFiable(coeur, essai)) fr = essai;
-        else console.log("IA : traduction ecartee par les controles");
+        const raison = defaut(coeur, essai);
+        if (raison === null) fr = essai;
+        else console.log(`IA : traduction ecartee (${raison})`);
       } catch (e) { console.log("IA : " + e.message); }
     }
     if (fr === null) { console.log("IA : repli sur le petit moteur"); fr = await traduireLocal(coeur); }
@@ -474,7 +509,13 @@ async function principal() {
   for (const k of ["SALON_NEWS", "SALON_PATCH", "SALON_LEAKS"]) if (env[k]) await discord(env, `/channels/${env[k]}`); // verifie l'acces avant de commencer
   // Premier temps : y a-t-il du nouveau ? Le modele n'est charge que dans ce cas.
   env.VERIFIER = process.argv.includes("--verifier");
-  const resultat = await passage(env);
+  let resultat = await passage(env);
+  // Une annonce vient d'arriver : on patiente jusqu'a ce qu'elle soit complete, sans abandonner.
+  for (let i = 0; resultat === "attente" && i < 40; i++) {
+    if (i === 0) console.log("Annonce recente : attente de la suite eventuelle");
+    await new Promise((r) => setTimeout(r, 15000));
+    resultat = await passage(env);
+  }
   console.log("Passage : " + resultat);
   if (env.VERIFIER && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `nouveau=${resultat === "a faire"}\n`);
 }
