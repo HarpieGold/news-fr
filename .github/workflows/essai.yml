@@ -10,6 +10,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
+      - run: bash modele.sh
       - run: node essai.mjs
         env:
           S: ${{ secrets.SALON_SOURCE }}
