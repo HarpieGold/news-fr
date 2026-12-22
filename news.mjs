@@ -397,7 +397,7 @@ const VOCABULAIRE = [
   ["hull HP", "PV de coque"], ["blueprint", "plan"], ["blueprints", "plans"], ["bounty", "prime"], ["bounties", "primes"], ["turret", "tourelle"], ["turrets", "tourelles"],
   ["freight elevator", "ascenseur de fret"], ["freight elevators", "ascenseurs de fret"], ["contracted cargo", "cargaison sous contrat"],
   ["patch sale", "vente du patch"], ["sale", "vente"], ["new flyables", "nouveaux véhicules pilotables"], ["flyable", "pilotable"], ["flyables", "véhicules pilotables"],
-  ["Credit", "en crédit boutique"], ["store credit", "crédit boutique"], ["Warbond CCUs", "CCU Warbond"], ["Traveler's Guide", "Guide du voyageur"],
+  ["store credit", "crédit boutique"], ["Warbond CCUs", "CCU Warbond"], ["Traveler's Guide", "Guide du voyageur"],
   ["plushie", "peluche"], ["emote", "emote"], ["daily reward", "récompense quotidienne"], ["backers", "joueurs"], ["quantum travel", "voyage quantique"], ["known issues", "problèmes connus"], ["bug fixes", "corrections de bugs"],
   ["hotfix", "correctif"], ["hotfixes", "correctifs"], ["hotfixing", "correctifs"],
   ["canary out to", "être déployé progressivement sur"], ["client-side", "côté client"], ["server-side", "côté serveur"],
@@ -423,6 +423,8 @@ export function defaut(en, fr) {
   if ([...avant].some((l) => !apres.has(l))) return "lien perdu";
   if ([...apres].some((l) => !avant.has(l))) return "lien ajoute";
   if (!(en.match(/<t:\d+(?::\w)?>|`[^`\n]+`/g) || []).every((c) => fr.includes(c))) return "date ou code modifie";
+  const prix = (t) => (t.match(/[$€£]/g) || []).length;
+  if (prix(en) !== prix(fr)) return "prix modifie";
   const [a, b] = [lignesPleines(en), lignesPleines(fr)];
   if (Math.abs(a - b) > Math.max(2, a * 0.15)) return `lignes ${a} puis ${b}`;
   const rapport = fr.length / en.length;
@@ -497,7 +499,7 @@ export async function traduire(texte) {
     const demasquer = (t) => t.replace(/https:\/\/u(\d+)\.io/g, (r, n) => adresses[n - 1] ?? r);
     let fr = null;
     if (!/\p{L}{2}/u.test(clair)) fr = clair;
-    for (const temperature of [0.1, 0.4]) {
+    for (const temperature of [0.1, 0.4, 0.7]) {
       if (fr !== null) break;
       try {
         const essai = await demanderIA(coeur, temperature);
